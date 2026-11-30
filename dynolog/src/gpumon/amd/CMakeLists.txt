@@ -32,8 +32,26 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     find_package(rdc PATHS /opt/rocm REQUIRED)
     find_package(amd_smi PATHS /opt/rocm REQUIRED)
-    # EPEL glog ships no cmake config, so locate the library directly.
-    find_library(GLOG_LIBRARY NAMES glog REQUIRED)
+    option(DYNOLOG_STATIC_LOGGING "Statically link gflags and glog" OFF)
+    if (DYNOLOG_STATIC_LOGGING)
+        set(GFLAGS_SHARED OFF)
+        set(GFLAGS_USE_TARGET_NAMESPACE TRUE)
+        find_package(gflags CONFIG REQUIRED)
+        find_package(glog CONFIG REQUIRED)
+        foreach (_logging_target IN ITEMS gflags::gflags glog::glog)
+            get_target_property(_logging_type ${_logging_target} TYPE)
+            if (NOT _logging_type STREQUAL "STATIC_LIBRARY")
+                message(FATAL_ERROR
+                    "DYNOLOG_STATIC_LOGGING requires a static ${_logging_target} library")
+            endif ()
+        endforeach ()
+        set(GLOG_LIBRARY glog::glog)
+        set(GFLAGS_LIBRARY gflags::gflags)
+    else ()
+        # EPEL glog ships no cmake config, so locate the library directly.
+        find_library(GLOG_LIBRARY NAMES glog REQUIRED)
+        find_library(GFLAGS_LIBRARY NAMES gflags REQUIRED)
+    endif ()
 
     add_library(dynolog_rdc_lib STATIC RdcWrapper.cpp RdcWrapper.h)
     target_include_directories(dynolog_rdc_lib PUBLIC "${DYNOLOG_REPO_ROOT}")

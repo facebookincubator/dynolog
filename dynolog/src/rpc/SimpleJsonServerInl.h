@@ -16,7 +16,6 @@
 #include <fmt/format.h>
 #include <glog/logging.h>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
 #include "dynolog/src/ServiceHandler.h"
 #include "dynolog/src/rpc/SimpleJsonServer.h"
 

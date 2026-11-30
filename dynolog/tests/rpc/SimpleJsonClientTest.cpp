@@ -9,7 +9,6 @@
 #include <glog/logging.h>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
