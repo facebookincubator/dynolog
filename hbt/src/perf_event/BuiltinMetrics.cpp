@@ -4964,6 +4964,40 @@ void addArmUncoreMetrics(
                 System::Permissions{},
                 std::vector<std::string>{}));
       }
+
+      const auto socket = std::to_string(socketId);
+      const auto outstanding = "socket_" + socket + "_rd_outstanding";
+      const auto accesses = "socket_" + socket + "_rd_access";
+      metrics->add(
+          std::make_shared<MetricDesc>(
+              "HW_SOCKET_" + socket + "_RD_LATENCY",
+              "Co-scheduled remote-socket read latency counters",
+              "SCF cycles, outstanding reads, and read accesses to socket " +
+                  socket + " in one perf event group on each source PMU.",
+              std::map<TOptCpuArch, EventRefs>{
+                  {CpuArch::NEOVERSE_V2,
+                   EventRefs{
+                       EventRef{
+                           "scf_cycles",
+                           PmuType::nvidia_scf_pmu,
+                           "cycles",
+                           EventExtraAttr{},
+                           {}},
+                       EventRef{
+                           outstanding,
+                           PmuType::nvidia_scf_pmu,
+                           outstanding,
+                           EventExtraAttr{},
+                           {}},
+                       EventRef{
+                           accesses,
+                           PmuType::nvidia_scf_pmu,
+                           accesses,
+                           EventExtraAttr{},
+                           {}}}}},
+              100'000'000,
+              System::Permissions{},
+              std::vector<std::string>{}));
     }
   }
 }
