@@ -7,17 +7,62 @@
 
 #include "dynolog/src/gpumon/amd/AmdSmiWrapper.h"
 
+#include <glog/logging.h>
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
+#include "dynolog/src/gpumon/amd/AmdSmiErrorLogging.h"
+
+DEFINE_bool(
+    amdsmi_verbose_errors,
+    false,
+    "Log AMD SMI API failures and invalid metric data, including best-effort reads.");
+
 namespace dynolog {
 namespace gpumon {
+
+namespace detail {
+
+bool checkAmdSmiStatus(
+    amdsmi_status_t status,
+    const char* apiName,
+    AmdSmiStatusDecoder decoder) {
+  if (status == AMDSMI_STATUS_SUCCESS) {
+    return true;
+  }
+  if (FLAGS_amdsmi_verbose_errors) {
+    std::string description;
+    try {
+      const char* statusString = nullptr;
+      const auto decodeStatus = decoder != nullptr
+          ? decoder(status, &statusString)
+          : amdsmi_status_code_to_string(status, &statusString);
+      if (decodeStatus == AMDSMI_STATUS_SUCCESS && statusString != nullptr) {
+        description = statusString;
+      }
+    } catch (const std::exception& e) {
+      description = std::string("status description unavailable: ") + e.what();
+    }
+    LOG(WARNING) << "AMD SMI: " << apiName << "() failed with status "
+                 << static_cast<int>(status)
+                 << (description.empty() ? "" : ": " + description);
+  }
+  return false;
+}
+
+void logAmdSmiDiagnostic(const char* operation, const std::string& message) {
+  if (FLAGS_amdsmi_verbose_errors) {
+    LOG(WARNING) << "AMD SMI: " << operation << ": " << message;
+  }
+}
+
+} // namespace detail
 
 namespace {
 
 void checkStatus(amdsmi_status_t status, const char* apiName) {
-  if (status != AMDSMI_STATUS_SUCCESS) {
+  if (!detail::checkAmdSmiStatus(status, apiName)) {
     throw std::runtime_error(
         std::string(apiName) + "() failed with status " +
         std::to_string(static_cast<int>(status)));
@@ -64,20 +109,23 @@ std::map<size_t, int> getPerXcpGfxBusyInst(
 // report stays at -1 instead of failing the whole collection.
 void readVram(amdsmi_processor_handle handle, AmdSmiMetrics& metrics) {
   uint64_t total = 0;
-  if (amdsmi_get_gpu_memory_total(handle, AMDSMI_MEM_TYPE_VRAM, &total) ==
-      AMDSMI_STATUS_SUCCESS) {
+  if (detail::checkAmdSmiStatus(
+          amdsmi_get_gpu_memory_total(handle, AMDSMI_MEM_TYPE_VRAM, &total),
+          "amdsmi_get_gpu_memory_total")) {
     metrics.vram_total_bytes = missingIfSentinel(total);
   }
   uint64_t used = 0;
-  if (amdsmi_get_gpu_memory_usage(handle, AMDSMI_MEM_TYPE_VRAM, &used) ==
-      AMDSMI_STATUS_SUCCESS) {
+  if (detail::checkAmdSmiStatus(
+          amdsmi_get_gpu_memory_usage(handle, AMDSMI_MEM_TYPE_VRAM, &used),
+          "amdsmi_get_gpu_memory_usage")) {
     metrics.vram_used_bytes = missingIfSentinel(used);
   }
 }
 
 void readPower(amdsmi_processor_handle handle, AmdSmiMetrics& metrics) {
   amdsmi_power_info_t info{};
-  if (amdsmi_get_power_info(handle, &info) != AMDSMI_STATUS_SUCCESS) {
+  if (!detail::checkAmdSmiStatus(
+          amdsmi_get_power_info(handle, &info), "amdsmi_get_power_info")) {
     return;
   }
   metrics.current_socket_power_watt =
@@ -92,7 +140,8 @@ void readPower(amdsmi_processor_handle handle, AmdSmiMetrics& metrics) {
 
 void readPcieLink(amdsmi_processor_handle handle, AmdSmiMetrics& metrics) {
   amdsmi_pcie_info_t info{};
-  if (amdsmi_get_pcie_info(handle, &info) != AMDSMI_STATUS_SUCCESS) {
+  if (!detail::checkAmdSmiStatus(
+          amdsmi_get_pcie_info(handle, &info), "amdsmi_get_pcie_info")) {
     return;
   }
   metrics.pcie_max_link_speed_mts =
@@ -103,9 +152,16 @@ void readPcieLink(amdsmi_processor_handle handle, AmdSmiMetrics& metrics) {
 
 void readGpuFrequency(amdsmi_processor_handle handle, AmdSmiMetrics& metrics) {
   amdsmi_frequencies_t freq{};
-  if (amdsmi_get_clk_freq(handle, AMDSMI_CLK_TYPE_SYS, &freq) !=
-          AMDSMI_STATUS_SUCCESS ||
-      freq.current >= AMDSMI_MAX_NUM_FREQUENCIES) {
+  if (!detail::checkAmdSmiStatus(
+          amdsmi_get_clk_freq(handle, AMDSMI_CLK_TYPE_SYS, &freq),
+          "amdsmi_get_clk_freq")) {
+    return;
+  }
+  if (freq.current >= AMDSMI_MAX_NUM_FREQUENCIES) {
+    detail::logAmdSmiDiagnostic(
+        "amdsmi_get_clk_freq",
+        "invalid current frequency index " + std::to_string(freq.current) +
+            "; maximum " + std::to_string(AMDSMI_MAX_NUM_FREQUENCIES));
     return;
   }
   // amdsmi_get_clk_freq reports Hz
@@ -144,6 +200,7 @@ PrimaryProcessor findPrimaryProcessor(
       return {.handle = processorHandle, .oamId = asicInfo.oam_id};
     }
   }
+  detail::logAmdSmiDiagnostic("findPrimaryProcessor", "oamId is missing");
   throw std::runtime_error("oamId is missing");
 }
 
@@ -195,6 +252,7 @@ std::string AmdSmiWrapper::getModelName() {
   std::lock_guard<std::mutex> lock(amdsmiMutex_);
   auto socketHandles = getSocketHandles_();
   if (socketHandles.empty()) {
+    detail::logAmdSmiDiagnostic("getModelName", "No socket handles returned");
     throw std::runtime_error("No socket handles returned");
   }
   return getModelNameFromSocket_(socketHandles[0]);
@@ -203,6 +261,8 @@ std::string AmdSmiWrapper::getModelName() {
 std::map<AmdSmiNodeId, AmdSmiMetrics> AmdSmiWrapper::getMetrics() {
   std::lock_guard<std::mutex> lock(amdsmiMutex_);
   if (!initialized_) {
+    detail::logAmdSmiDiagnostic(
+        "getMetrics", "amdsmi has not been initialized");
     throw std::runtime_error("amdsmi has not been initialized");
   }
   std::map<AmdSmiNodeId, AmdSmiMetrics> res;
@@ -264,6 +324,11 @@ std::map<AmdSmiNodeId, AmdSmiMetrics> AmdSmiWrapper::getMetricsFromSocket_(
   const auto perXcpGfxBusyInst =
       getPerXcpGfxBusyInst(gpuMetrics, numPartitions);
   if (perXcpGfxBusyInst.size() < numPartitions) {
+    detail::logAmdSmiDiagnostic(
+        "getMetricsFromSocket",
+        "missing GPU utilization: " + std::to_string(perXcpGfxBusyInst.size()) +
+            " of " + std::to_string(numPartitions) + " partitions, OAM id " +
+            std::to_string(primary.oamId));
     throw std::runtime_error("failed to get gpu util for all partitions");
   }
   AmdSmiMetrics physicalMetrics =
@@ -279,6 +344,12 @@ std::map<AmdSmiNodeId, AmdSmiMetrics> AmdSmiWrapper::getMetricsFromSocket_(
         amdsmi_get_gpu_kfd_info(processorHandle, &kfdInfo),
         "amdsmi_get_gpu_kfd_info");
     if (kfdInfo.current_partition_id >= numPartitions) {
+      detail::logAmdSmiDiagnostic(
+          "amdsmi_get_gpu_kfd_info",
+          "invalid partition id " +
+              std::to_string(kfdInfo.current_partition_id) + " for node " +
+              std::to_string(kfdInfo.node_id) + "; partition count " +
+              std::to_string(numPartitions));
       throw std::runtime_error("current_partition_id is not valid");
     }
     AmdSmiMetrics metrics = physicalMetrics;
@@ -297,6 +368,8 @@ std::string AmdSmiWrapper::getModelNameFromSocket_(
     amdsmi_socket_handle socketHandle) {
   const auto processorHandles = getProcessorHandles_(socketHandle);
   if (processorHandles.empty()) {
+    detail::logAmdSmiDiagnostic(
+        "getModelNameFromSocket", "No processor handle returned from socket");
     throw std::runtime_error("No processor handle returned from socket");
   }
   amdsmi_board_info_t info{};
