@@ -24,8 +24,12 @@ namespace dynolog {
 template <class TServiceHandler = ServiceHandler>
 class SimpleJsonServer : public SimpleJsonServerBase {
  public:
-  explicit SimpleJsonServer(std::shared_ptr<TServiceHandler> handler, int port)
-      : SimpleJsonServerBase(port), handler_(std::move(handler)) {}
+  explicit SimpleJsonServer(
+      std::shared_ptr<TServiceHandler> handler,
+      int port,
+      std::string bindAddress = "")
+      : SimpleJsonServerBase(port, std::move(bindAddress)),
+        handler_(std::move(handler)) {}
 
   ~SimpleJsonServer() override = default;
 

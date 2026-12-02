@@ -12,3 +12,8 @@ dynolog_add_test(SimpleJsonClientTest
   SimpleJsonClientTest.cpp SimpleJsonClientTest.h)
 
 target_link_libraries(SimpleJsonClientTest PRIVATE dynolog_rpc_lib)
+
+dynolog_add_test(SimpleJsonServerBindTest
+  SimpleJsonServerBindTest.cpp SimpleJsonClientTest.h)
+
+target_link_libraries(SimpleJsonServerBindTest PRIVATE dynolog_rpc_lib)

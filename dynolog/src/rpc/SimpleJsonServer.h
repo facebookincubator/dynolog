@@ -7,21 +7,28 @@
 
 #pragma once
 
+#include <netinet/in.h>
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include "dynolog/src/ServiceHandler.h"
 
 namespace dynolog {
 
+// Parses an IPv6 or IPv4 literal (no hostname or IPv6 zone id); an IPv4
+// address maps to ::ffff:a.b.c.d. Empty means all addresses (in6addr_any).
+std::optional<struct in6_addr> parseRpcBindAddress(const std::string& address);
+
 // This is a simple service built using UNIX Sockets
 // with remote procedure calls implemented via JSON string.
 
 class SimpleJsonServerBase {
  public:
-  explicit SimpleJsonServerBase(int port);
+  // bindAddress is an IPv6 or IPv4 literal; empty listens on all addresses.
+  explicit SimpleJsonServerBase(int port, std::string bindAddress = "");
 
   virtual ~SimpleJsonServerBase();
 
@@ -55,6 +62,7 @@ class SimpleJsonServerBase {
   }
 
   int port_;
+  std::string bindAddress_;
   int sock_fd_{-1};
   bool initSuccess_{false};
 

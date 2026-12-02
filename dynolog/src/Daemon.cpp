@@ -42,6 +42,15 @@
 #include "dynolog/src/OtlpMetricsLogger.h"
 #endif
 
+// Before `using namespace dynolog`: Logger.h declares string flags inside
+// namespace dynolog, which makes gflags' `fLS` ambiguous after it.
+DEFINE_string(
+    rpc_bind_address,
+    "",
+    "IP address the RPC server listens on, for example ::1 or 127.0.0.1 to "
+    "accept only local clients. Hostnames and IPv6 zone ids are not accepted. "
+    "Empty listens on all addresses.");
+
 using namespace dynolog;
 using json = nlohmann::json;
 namespace hbt = facebook::hbt;
@@ -206,7 +215,7 @@ auto next_wakeup(int sec) {
 
 auto setup_server(const std::shared_ptr<ServiceHandler>& handler) {
   return std::make_unique<SimpleJsonServer<ServiceHandler>>(
-      handler, FLAGS_port);
+      handler, FLAGS_port, FLAGS_rpc_bind_address);
 }
 
 [[noreturn]] void gpu_monitor_loop(
