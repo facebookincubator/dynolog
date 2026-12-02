@@ -6,6 +6,7 @@
  */
 
 #include "dynolog/src/OtlpMetricsLogger.h"
+#include "dynolog/src/OtlpEndpoint.h"
 #include "dynolog/src/String.h"
 #include "hbt/src/common/System.h"
 
@@ -366,28 +367,14 @@ OTLPManager::OTLPManager() {
     max_queue_size_ = 1;
   }
 
-  // Resolve endpoint: flag -> env var override.
-  endpoint_ = getEnvOr("OTEL_EXPORTER_OTLP_ENDPOINT", FLAGS_otlp_endpoint);
+  // Resolve endpoint: flag -> env var overrides, see otlpMetricsUrl().
+  endpoint_ = otlpMetricsUrl(
+      FLAGS_otlp_endpoint, [](const char* name) { return std::getenv(name); });
   if (endpoint_.empty()) {
     LOG(WARNING) << "OTLPManager: no endpoint configured "
                  << "(set --otlp_endpoint or OTEL_EXPORTER_OTLP_ENDPOINT). "
                  << "OTLP metrics export is disabled.";
     return;
-  }
-
-  // Ensure endpoint ends with /v1/metrics for HTTP proto transport.
-  const std::string kMetricsPath = "/v1/metrics";
-  // Strip any trailing slash first so an endpoint already ending in
-  // "/v1/metrics/" is not turned into "/v1/metrics/v1/metrics".
-  if (!endpoint_.empty() && endpoint_.back() == '/') {
-    endpoint_.pop_back();
-  }
-  if (endpoint_.size() < kMetricsPath.size() ||
-      endpoint_.compare(
-          endpoint_.size() - kMetricsPath.size(),
-          kMetricsPath.size(),
-          kMetricsPath) != 0) {
-    endpoint_ += kMetricsPath;
   }
 
   // Resolve service name: flag -> env var override.

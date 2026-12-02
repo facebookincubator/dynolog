@@ -9,6 +9,8 @@
 
 #ifdef USE_OTEL
 
+#include "dynolog/src/OtlpEndpoint.h"
+
 #include <opentelemetry/exporters/otlp/otlp_http_log_record_exporter_factory.h>
 #include <opentelemetry/exporters/otlp/otlp_http_log_record_exporter_options.h>
 #include <opentelemetry/exporters/otlp/otlp_log_recordable.h>
@@ -184,18 +186,9 @@ const std::unordered_map<std::string, MapMapping>& getMapMappings() {
 }
 
 OtlpManager::OtlpManager() {
-  std::string endpoint = FLAGS_otel_endpoint;
-  const char* env_endpoint = std::getenv("OTEL_EXPORTER_OTLP_ENDPOINT");
-  if (env_endpoint) {
-    endpoint = env_endpoint;
-  }
-  // Strip trailing slash to avoid double-slash in URL
-  if (!endpoint.empty() && endpoint.back() == '/') {
-    endpoint.pop_back();
-  }
-
   otlp::OtlpHttpLogRecordExporterOptions exporter_opts;
-  exporter_opts.url = endpoint + "/v1/logs";
+  exporter_opts.url = otlpLogsUrl(
+      FLAGS_otel_endpoint, [](const char* name) { return std::getenv(name); });
   exporter_opts.content_type = otlp::HttpRequestContentType::kBinary;
   exporter_opts.ssl_insecure_skip_verify = true;
   auto exporter = otlp::OtlpHttpLogRecordExporterFactory::Create(exporter_opts);

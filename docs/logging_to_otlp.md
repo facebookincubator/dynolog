@@ -42,6 +42,18 @@ The following standard OpenTelemetry environment variables take precedence over 
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `--otlp_endpoint` |
 | `OTEL_SERVICE_NAME` | `--otlp_service_name` |
 
+### First-Party Collector Endpoint
+
+Some hosts run two OpenTelemetry collectors: a general one, named by the standard `OTEL_EXPORTER_OTLP_*` variables, and a first-party (1P) one. The `OTEL_EXPORTER_OTLP_1P_*` variables mirror the standard endpoint variables and name the 1P collector. Set them to send dynolog's data to the 1P collector while the standard variables keep naming the general one. On a host with one collector, leave them unset. These names are a convention for hosts that run a 1P collector: they are not part of the OpenTelemetry specification, and OpenTelemetry SDKs don't read them. There are no 1P versions of the header, TLS, timeout or compression variables; with `--use_otel`, the OpenTelemetry SDK still reads the standard ones, whichever collector it sends to.
+
+| Environment Variable | Value |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_1P_METRICS_ENDPOINT` | Full metrics URL, used as written |
+| `OTEL_EXPORTER_OTLP_1P_LOGS_ENDPOINT` | Full logs URL for the OpenTelemetry log exporter (`--use_otel`), used as written |
+| `OTEL_EXPORTER_OTLP_1P_ENDPOINT` | Base URL. Dynolog adds `/v1/metrics`, or `/v1/logs` for `--use_otel`, as it does for `OTEL_EXPORTER_OTLP_ENDPOINT` |
+
+Each exporter uses the first of these that is set: its per-signal 1P variable, `OTEL_EXPORTER_OTLP_1P_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT`, then its flag (`--otlp_endpoint`, or `--otel_endpoint` for `--use_otel`). Metrics skip a variable that is empty. `--use_otel` uses an empty variable, as it does an empty `OTEL_EXPORTER_OTLP_ENDPOINT`, and then has no usable URL, so unset a variable rather than leave it empty. For example, with `OTEL_EXPORTER_OTLP_1P_ENDPOINT=http://[2001:db8::1]:4319`, metrics go to `http://[2001:db8::1]:4319/v1/metrics` and `--use_otel` logs go to `http://[2001:db8::1]:4319/v1/logs`.
+
 ### Resource Attributes
 
 The following resource attributes are automatically set on all exported metrics:
