@@ -16,13 +16,32 @@
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <ostream>
+#include <utility>
 
 constexpr int CLIENT_QUEUE_LEN = 50;
 
 namespace dynolog {
 
-SimpleJsonServerBase::SimpleJsonServerBase(int port) : port_(port) {
+std::optional<struct in6_addr> parseRpcBindAddress(const std::string& address) {
+  struct in6_addr out = in6addr_any;
+  if (address.empty() || inet_pton(AF_INET6, address.c_str(), &out) == 1) {
+    return out;
+  }
+  struct in_addr v4{};
+  if (inet_pton(AF_INET, address.c_str(), &v4) != 1) {
+    return std::nullopt;
+  }
+  std::memset(&out, 0, sizeof(out));
+  out.s6_addr[10] = 0xff;
+  out.s6_addr[11] = 0xff;
+  std::memcpy(&out.s6_addr[12], &v4, sizeof(v4));
+  return out;
+}
+
+SimpleJsonServerBase::SimpleJsonServerBase(int port, std::string bindAddress)
+    : port_(port), bindAddress_(std::move(bindAddress)) {
   initSocket();
 }
 
@@ -34,7 +53,14 @@ SimpleJsonServerBase::~SimpleJsonServerBase() {
 }
 
 void SimpleJsonServerBase::initSocket() {
-  struct sockaddr_in6 server_addr;
+  const auto bindAddr = parseRpcBindAddress(bindAddress_);
+  if (!bindAddr) {
+    LOG(ERROR) << "Invalid RPC bind address '" << bindAddress_
+               << "': not an IPv6 or IPv4 address";
+    return;
+  }
+  struct sockaddr_in6 server_addr{};
+  server_addr.sin6_addr = *bindAddr;
 
   /* Create socket for listening (client requests).*/
   sock_fd_ = ::socket(AF_INET6, SOCK_STREAM, 0);
@@ -52,8 +78,18 @@ void SimpleJsonServerBase::initSocket() {
     return;
   }
 
-  // in6addr_any allows us to bind to both IPv4 and IPv6 clients.
-  server_addr.sin6_addr = in6addr_any;
+  // An IPv4-mapped address only accepts IPv4 clients with IPV6_V6ONLY off.
+  if (IN6_IS_ADDR_V4MAPPED(&server_addr.sin6_addr)) {
+    int v6only = 0;
+    ret = ::setsockopt(
+        sock_fd_, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+    if (ret == -1) {
+      std::perror("setsockopt(IPV6_V6ONLY)");
+      return;
+    }
+  }
+
+  // in6addr_any (the default) allows us to bind to both IPv4 and IPv6 clients.
   server_addr.sin6_family = AF_INET6;
   server_addr.sin6_port = htons(port_);
 
@@ -62,6 +98,7 @@ void SimpleJsonServerBase::initSocket() {
   if (ret == -1) {
     std::perror("bind()");
     close(sock_fd_);
+    sock_fd_ = -1;
     return;
   }
 
@@ -70,6 +107,7 @@ void SimpleJsonServerBase::initSocket() {
   if (ret == -1) {
     std::perror("listen()");
     close(sock_fd_);
+    sock_fd_ = -1;
     return;
   }
 
@@ -85,7 +123,9 @@ void SimpleJsonServerBase::initSocket() {
     }
   }
 
-  LOG(INFO) << "Listening to connections on port " << port_;
+  LOG(INFO) << "Listening to connections on port " << port_ << " ("
+            << (bindAddress_.empty() ? "all addresses" : bindAddress_.c_str())
+            << ")";
   initSuccess_ = true;
 }
 
