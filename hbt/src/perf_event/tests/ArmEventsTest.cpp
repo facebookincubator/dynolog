@@ -67,13 +67,18 @@ TEST(ArmEventsTest, ScanPmu) {
   addArmEvents(cpu_info, pmu_manager);
 
   auto pmu = pmu_manager.getPmuGroups().at(PmuType::armv8_pmuv3);
-  EXPECT_EQ(pmu.at(kDeviceEnum)->getEventDefs().size(), 5);
+  EXPECT_EQ(pmu.at(kDeviceEnum)->getEventDefs().size(), 6);
 
   auto event1 = pmu_manager.findEventDef("cpu_cycles");
   EXPECT_TRUE(event1 != nullptr);
   EXPECT_EQ(event1->id, "cpu_cycles");
   EXPECT_EQ(event1->pmu_type, PmuType::armv8_pmuv3);
   EXPECT_EQ(event1->encoding.code, 0x11);
+
+  auto pcWriteSpec = pmu_manager.findEventDef("PC_WRITE_SPEC");
+  ASSERT_NE(pcWriteSpec, nullptr);
+  EXPECT_EQ(pcWriteSpec->pmu_type, PmuType::armv8_pmuv3);
+  EXPECT_EQ(pcWriteSpec->encoding.code, 0x76);
 
   auto event2 = pmu_manager.findEventDef("bad_event_config");
   EXPECT_TRUE(event2 == nullptr);

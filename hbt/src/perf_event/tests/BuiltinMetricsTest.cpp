@@ -61,6 +61,31 @@ TEST_F(BuiltinMetricsTest, ArmCpuIncludesArmCoreMetrics) {
   EXPECT_EQ(eventRefs->at(0).event_id, "ll_cache_miss_rd");
 }
 
+TEST_F(BuiltinMetricsTest, NeoverseV2RetiredTakenBranchAlias) {
+  auto cpuInfo = facebook::hbt::CpuInfo::load();
+  cpuInfo.cpu_family = CpuFamily::ARM;
+  cpuInfo.cpu_arch = CpuArch::NEOVERSE_V2;
+  auto pmuManager = std::make_shared<PmuDeviceManager>(cpuInfo);
+  pmuManager->addPmu(
+      std::make_shared<PmuDevice>(
+          "armv8_pmuv3_test",
+          PmuType::armv8_pmuv3,
+          0,
+          PERF_TYPE_RAW,
+          "A dummy armv8_pmuv3 device",
+          true));
+  populatePmuDeviceManager(pmuManager);
+
+  const auto pcWriteSpec =
+      pmuManager->findEventDef("PC_WRITE_SPEC", PmuType::armv8_pmuv3);
+  ASSERT_NE(pcWriteSpec, nullptr);
+  EXPECT_EQ(pcWriteSpec->encoding.code, 0x76u);
+  EXPECT_EQ(
+      pmuManager->findEventDef(
+          "branch-instructions-ret-tkn", PmuType::armv8_pmuv3),
+      pcWriteSpec);
+}
+
 TEST_F(BuiltinMetricsTest, NeoverseV3UncoreMetricsRegistered) {
   auto v3Metrics = std::make_shared<Metrics>();
   addArmUncoreMetrics(v3Metrics);
