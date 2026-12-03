@@ -9,6 +9,8 @@
 #include <errno.h>
 #include <stdlib.h>
 
+#include <mutex>
+
 #include "hbt/src/perf_event/BPerfPinnedMapNames.h"
 #include "hbt/src/perf_event/Metrics.h"
 #include "hbt/src/perf_event/PerfEventsGroup.h"
@@ -168,6 +170,9 @@ class BPerfEventsGroup {
   static int syncCpu_(__u32 cpu, int leader_pd);
   static void toReadValues(ReadValues& rv, struct bpf_perf_event_value*);
   void syncGlobal_() const;
+  // Serializes syncGlobal_(): concurrent syncs of the same CPU can nest
+  // bperf_read_trigger runs, which share per-CPU state and global_output.
+  mutable std::mutex sync_mutex_;
 
   // For per thread monitoring
   bool per_thread_;
