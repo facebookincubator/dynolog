@@ -586,6 +586,12 @@ void populatePmuDeviceManager(std::shared_ptr<PmuDeviceManager>& pmu_manager) {
         "ex_ret_brn_tkn",
         std::vector<EventId>({"branch-instructions-ret-tkn"}));
   }
+
+  // Alias for ARM Neoverse V2 (no retired taken-branch event)
+  if (cpu_info.cpu_arch == CpuArch::NEOVERSE_V2) {
+    pmu_manager->addAliases(
+        "PC_WRITE_SPEC", std::vector<EventId>({"branch-instructions-ret-tkn"}));
+  }
 }
 
 static void addAmdL1CacheMissMetrics(std::shared_ptr<Metrics>& metrics) {
