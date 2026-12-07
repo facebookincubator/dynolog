@@ -18,8 +18,10 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include "dynolog/src/k8s/kubelet_podresources/api.grpc.pb.h"
@@ -321,6 +323,51 @@ TEST_F(PodResourcesClientTest, FailedRpcDoesNotReturnStaleOwnersAndCanRecover) {
 
   service_.setResponse({});
   EXPECT_EQ(Owners{}, owners(client));
+}
+
+TEST(FindGpuPodTest, MatchesGpuUuidDeviceId) {
+  const std::unordered_map<std::string, PodInfo> gpuPods{
+      {"GPU-a", {"test-ns", "pod-a", "worker"}},
+  };
+
+  const auto* pod = findGpuPod(gpuPods, "GPU-a", 3);
+
+  ASSERT_NE(pod, nullptr);
+  EXPECT_EQ("pod-a", pod->pod_name);
+}
+
+TEST(FindGpuPodTest, MatchesDeviceNodeNameByMinorNumber) {
+  const std::unordered_map<std::string, PodInfo> gpuPods{
+      {"nvidia2", {"test-ns", "pod-a", "worker"}},
+      {"nvidia3", {"test-ns", "pod-b", "worker"}},
+  };
+
+  const auto* pod = findGpuPod(gpuPods, "GPU-not-advertised", 3);
+
+  ASSERT_NE(pod, nullptr);
+  EXPECT_EQ("pod-b", pod->pod_name);
+}
+
+TEST(FindGpuPodTest, NoMatchWithoutAdvertisedUuidOrMinorNumber) {
+  const std::unordered_map<std::string, PodInfo> gpuPods{
+      {"nvidia0", {"test-ns", "pod-a", "worker"}},
+  };
+
+  EXPECT_EQ(nullptr, findGpuPod(gpuPods, "GPU-a", std::nullopt));
+  EXPECT_EQ(nullptr, findGpuPod(gpuPods, "", 1));
+}
+
+TEST_F(PodResourcesClientTest, DeviceNameAssignmentsJoinByMinorNumber) {
+  v1::ListPodResourcesResponse response;
+  addAssignment(response, "nvidia.com/gpu", {"nvidia0", "nvidia1"}, "pod-a");
+  service_.setResponse(std::move(response));
+  PodResourcesClient client(socketPath_);
+
+  const auto gpuPods = client.listGpuPods();
+  const auto* pod = findGpuPod(gpuPods, "GPU-uuid-of-minor-1", 1);
+
+  ASSERT_NE(pod, nullptr);
+  EXPECT_EQ("pod-a", pod->pod_name);
 }
 
 } // namespace
