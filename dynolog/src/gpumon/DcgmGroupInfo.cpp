@@ -413,39 +413,7 @@ void DcgmGroupInfo::update() {
 
 #ifdef USE_K8S_PODRESOURCES
       if (FLAGS_enable_pod_resources_attribution) {
-        // Phase 1b: kubelet pod-resources gives universal pod identity per
-        // GPU UUID. Join onto GPU records using DCGM_FI_DEV_UUID, which
-        // lands in metricsMapString_[device_id]["gpu_uuid"].
-        auto gpuPods = getPodResourcesClient()->listGpuPods();
-        const auto& env_mappings = getEnvAttributionMappings();
-        const auto& label_mappings =
-            ::dynolog::k8s::getDefaultLabelAttributionMap();
-        for (auto& [device_id, str_metrics] : metricsMapString_) {
-          auto uuid_it = str_metrics.find("gpu_uuid");
-          if (uuid_it == str_metrics.end() || uuid_it->second.empty()) {
-            continue;
-          }
-          auto pod_it = gpuPods.find(uuid_it->second);
-          if (pod_it == gpuPods.end()) {
-            continue;
-          }
-          auto& env = envMetadataMapString_[device_id];
-          env["pod_namespace"] = pod_it->second.pod_namespace;
-          env["pod_name"] = pod_it->second.pod_name;
-          env["container_name"] = pod_it->second.container_name;
-
-          // Phase 1c: enrich with env vars + labels + ownerRefs from the
-          // K8s pod spec. Cached per pod, refreshed on TTL.
-          auto attrs = getK8sPodCache()->lookupAttribution(
-              pod_it->second.pod_namespace,
-              pod_it->second.pod_name,
-              pod_it->second.container_name,
-              env_mappings,
-              label_mappings);
-          for (auto& [k, v] : attrs) {
-            env[k] = std::move(v);
-          }
-        }
+        addPodAttribution();
       }
 #endif // USE_K8S_PODRESOURCES
     }
@@ -462,6 +430,71 @@ void DcgmGroupInfo::update() {
     }
   }
 }
+
+#ifdef USE_K8S_PODRESOURCES
+std::string DcgmGroupInfo::gpuUuid(int deviceId) const {
+  const auto metrics = metricsMapString_.find(deviceId);
+  if (metrics == metricsMapString_.end()) {
+    return {};
+  }
+  const auto uuid = metrics->second.find("gpu_uuid");
+  return uuid == metrics->second.end() ? std::string{} : uuid->second;
+}
+
+std::optional<int64_t> DcgmGroupInfo::gpuMinorNumber(int deviceId) const {
+  const auto metrics = metricsMapInt_.find(deviceId);
+  if (metrics == metricsMapInt_.end()) {
+    return std::nullopt;
+  }
+  const auto minor = metrics->second.find("minor_id");
+  if (minor == metrics->second.end()) {
+    return std::nullopt;
+  }
+  return minor->second;
+}
+
+void DcgmGroupInfo::addPodAttribution() {
+  const auto gpuPods = getPodResourcesClient()->listGpuPods();
+  const auto& env_mappings = getEnvAttributionMappings();
+  const auto& label_mappings = ::dynolog::k8s::getDefaultLabelAttributionMap();
+  size_t matched = 0;
+  // update() sets ints["dcgm_error"] for every GPU, so metricsMapInt_ lists
+  // all of them, including GPUs whose string fields were blank.
+  for (const auto& [device_id, _] : metricsMapInt_) {
+    const auto* pod = ::dynolog::k8s::findGpuPod(
+        gpuPods, gpuUuid(device_id), gpuMinorNumber(device_id));
+    if (pod == nullptr) {
+      continue;
+    }
+    ++matched;
+    auto& env = envMetadataMapString_[device_id];
+    env["pod_namespace"] = pod->pod_namespace;
+    env["pod_name"] = pod->pod_name;
+    env["container_name"] = pod->container_name;
+
+    // Enrich with env vars, labels and ownerRefs from the pod spec.
+    auto attrs = getK8sPodCache()->lookupAttribution(
+        pod->pod_namespace,
+        pod->pod_name,
+        pod->container_name,
+        env_mappings,
+        label_mappings);
+    for (auto& [k, v] : attrs) {
+      env[k] = std::move(v);
+    }
+  }
+
+  LOG(INFO) << "Pod attribution: matched " << matched << " of "
+            << metricsMapInt_.size() << " GPUs to " << gpuPods.size()
+            << " pod-resources device assignments";
+  if (matched == 0 && !gpuPods.empty()) {
+    LOG_EVERY_N(WARNING, 60)
+        << "Pod attribution: no pod-resources device ID matches a GPU UUID "
+        << "or nvidia<minor> device name (DCGM fields 54 and 55); "
+        << "example device ID: " << gpuPods.begin()->first;
+  }
+}
+#endif // USE_K8S_PODRESOURCES
 
 void DcgmGroupInfo::log(Logger& logger) {
   const auto t = std::chrono::system_clock::now();
