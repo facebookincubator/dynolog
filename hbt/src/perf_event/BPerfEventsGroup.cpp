@@ -342,6 +342,7 @@ int BPerfEventsGroup::syncCpu_(__u32 cpu, int leader_fd) {
 }
 
 void BPerfEventsGroup::syncGlobal_() const {
+  const std::lock_guard<std::mutex> lock(sync_mutex_);
   int err;
 
   for (int cpu = 0; cpu < cpu_cnt_; cpu++) {
