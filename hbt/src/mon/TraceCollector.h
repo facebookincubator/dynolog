@@ -564,9 +564,7 @@ class TraceCollector {
     if (slice_gen_ctxt_) {
       slices_accum_thread_ = std::make_unique<std::thread>(slices_accum_fun);
     }
-    if (numCountGenerators_() >= 0) {
-      counts_accum_thread_ = std::make_unique<std::thread>(counts_accum_fun);
-    }
+    counts_accum_thread_ = std::make_unique<std::thread>(counts_accum_fun);
   }
 
   void joinAccumThreads() {
