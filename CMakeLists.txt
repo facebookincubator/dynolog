@@ -7,6 +7,9 @@ cmake_minimum_required(VERSION 3.16)
 
 cmake_policy(SET CMP0079 NEW)
 project(Dynolog VERSION 1.0 LANGUAGES CXX)
+option(USE_AMD_GPU "Enable AMD GPU monitoring, requires ROCm 7.0+ (amd-smi and
+RDC) and libcap"
+OFF)
 
 # Same compiler floor as PyTorch, which Dynolog's Kineto integration builds
 # against.
