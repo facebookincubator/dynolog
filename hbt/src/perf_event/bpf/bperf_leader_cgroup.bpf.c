@@ -243,6 +243,16 @@ static __always_inline int bperf_leader_prog(struct task_struct *prev, struct ta
 SEC("tp_btf/sched_switch")
 int BPF_PROG(bperf_on_sched_switch, bool preempt, struct task_struct *prev,
             struct task_struct *next) {
+  /* Same cgroup and neither task is idle: counters stay active and flush on
+   * the next cgroup/idle transition or bperf_read_trigger sync.
+   */
+  if (!task_counting_enabled &&
+      !(prev->flags & PF_IDLE) &&
+      !(next->flags & PF_IDLE) &&
+      prev->cgroups &&
+      prev->cgroups == next->cgroups) {
+    return 0;
+  }
   return bperf_leader_prog(prev, next);
 }
 
