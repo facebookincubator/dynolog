@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include "dynolog/src/Logger.h"
@@ -61,6 +63,10 @@ class DcgmGroupInfo {
   void watchFields();
   void watchProfFields(const std::vector<unsigned short>& prof_fields);
   void clearMetricCachesForSuccessfulRefresh();
+  // Joins kubelet pod-resources device assignments onto GPU records.
+  void addPodAttribution();
+  std::string gpuUuid(int deviceId) const;
+  std::optional<int64_t> gpuMinorNumber(int deviceId) const;
 
   struct EntityMetrics {
     std::unordered_map<std::string, double> doubles;

@@ -63,6 +63,25 @@ void addAssignment(
 
 } // namespace
 
+const PodInfo* findGpuPod(
+    const std::unordered_map<std::string, PodInfo>& gpuPods,
+    const std::string& gpuUuid,
+    std::optional<int64_t> minorNumber) {
+  const auto find = [&gpuPods](const std::string& deviceId) -> const PodInfo* {
+    const auto it = gpuPods.find(deviceId);
+    return it == gpuPods.end() ? nullptr : &it->second;
+  };
+  if (!gpuUuid.empty()) {
+    if (const auto* pod = find(gpuUuid)) {
+      return pod;
+    }
+  }
+  if (minorNumber.has_value()) {
+    return find("nvidia" + std::to_string(*minorNumber));
+  }
+  return nullptr;
+}
+
 struct PodResourcesClient::Impl {
   // Build a fresh channel + stub. Pure-local work; safe to call without
   // holding mu_, then swap into place under the lock.
