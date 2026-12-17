@@ -10,10 +10,12 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace dynolog::k8s {
 
@@ -56,6 +58,8 @@ class K8sPodCache {
     std::chrono::seconds negativeTtl{30};
     // How long lookupNodeLabels() reuses the last successful node GET.
     std::chrono::seconds nodeLabelsTtl{60};
+    // How long lookupDraDeviceUuids() reuses the last successful LIST.
+    std::chrono::seconds resourceSlicesTtl{60};
     long httpTimeoutMs = 2000;
 
     // When enabled, maintain a node-scoped cache using the Kubernetes Pod
@@ -107,6 +111,13 @@ class K8sPodCache {
   // are returned and the GET is retried after negativeTtl. Empty when the
   // node name is unknown or no GET has succeeded yet.
   std::unordered_map<std::string, std::string> lookupNodeLabels();
+
+  // Returns (pool, device) -> GPU UUID for the DRA devices that driverName
+  // publishes in ResourceSlices for the local node, read from each device's
+  // "uuid" attribute (resource.k8s.io/v1, falling back to v1beta1). Same
+  // reuse and retry policy as lookupNodeLabels(), with resourceSlicesTtl.
+  std::map<std::pair<std::string, std::string>, std::string>
+  lookupDraDeviceUuids(const std::string& driverName);
 
  private:
   struct Entry; // PIMPL-style; defined in .cpp

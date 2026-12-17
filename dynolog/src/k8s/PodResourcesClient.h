@@ -9,10 +9,12 @@
 
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace dynolog::k8s {
 
@@ -32,15 +34,27 @@ const PodInfo* findGpuPod(
     const std::string& gpuUuid,
     std::optional<int64_t> minorNumber);
 
+// Owners from one pod-resources List() call.
+struct GpuPodAssignments {
+  // Device-plugin device ID -> owner.
+  std::unordered_map<std::string, PodInfo> byDeviceId;
+  // DRA (pool, device) -> owner.
+  std::map<std::pair<std::string, std::string>, PodInfo> byDraDevice;
+};
+
 // Thin gRPC client for the kubelet pod-resources List RPC over a unix
 // domain socket (default /var/lib/kubelet/pod-resources/kubelet.sock).
 //
-// listGpuPods() issues one List() RPC, walks per-pod/per-container device
-// assignments, and returns a device ID -> PodInfo map for devices whose
-// resource_name is in the comma-separated resourceNames allowlist. The
-// default is "nvidia.com/gpu". Empty IDs and incomplete pod identities are
-// ignored; IDs claimed by different pods or containers are omitted.
-// Returns an empty map on RPC failure (logged).
+// listGpuAssignments() issues one List() RPC and walks per-pod/per-container
+// assignments. Device-plugin devices are kept when their resource_name is in
+// the comma-separated resourceNames allowlist (default "nvidia.com/gpu"); DRA
+// claim devices are kept when their driver equals draDriverName (one driver
+// name, matched verbatim; default empty: none). Empty IDs and incomplete
+// pod identities are ignored. A device-plugin device claimed by different
+// containers, or a DRA device claimed by different pods, is omitted; a DRA
+// claim shared by containers of one pod keeps its first container. Returns
+// empty maps on RPC failure (logged).
+// listGpuPods() returns only the device-plugin assignments.
 //
 // Thread-safe: RPCs use a snapshot of the stub under a mutex.
 class PodResourcesClient {
@@ -48,6 +62,7 @@ class PodResourcesClient {
   explicit PodResourcesClient(
       std::string socketPath,
       const std::string& resourceNames = "nvidia.com/gpu",
+      const std::string& draDriverName = "",
       std::chrono::milliseconds rpcTimeout = std::chrono::milliseconds(2000));
   ~PodResourcesClient();
 
@@ -56,6 +71,7 @@ class PodResourcesClient {
   PodResourcesClient(PodResourcesClient&&) = delete;
   PodResourcesClient& operator=(PodResourcesClient&&) = delete;
 
+  GpuPodAssignments listGpuAssignments();
   std::unordered_map<std::string, PodInfo> listGpuPods();
 
  private:

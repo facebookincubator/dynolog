@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -772,6 +773,136 @@ TEST(K8sPodCacheTest, NodeLabelsAreReusedWithinTtl) {
   const std::vector<std::string> expectedUrls = {
       "https://kubernetes.test/api/v1/nodes/node-a"};
   EXPECT_EQ(requestedUrls, expectedUrls);
+}
+
+json makeGpuDevice(const std::string& name, const json& attributes) {
+  json device;
+  device["name"] = name;
+  device["attributes"] = attributes;
+  return device;
+}
+
+json makeResourceSliceList(const json& devices) {
+  json slices;
+  slices["items"][0]["spec"]["pool"]["name"] = "node-a";
+  slices["items"][0]["spec"]["devices"] = devices;
+  return slices;
+}
+
+K8sPodCache::Options draOptions(
+    const TempToken& token,
+    K8sPodCache::HttpRequest request) {
+  K8sPodCache::Options opts;
+  opts.apiBase = "https://kubernetes.test";
+  opts.tokenPath = token.path();
+  opts.caPath.clear();
+  opts.nodeName = "node-a";
+  opts.httpRequest = std::move(request);
+  return opts;
+}
+
+TEST(K8sPodCacheTest, DraDeviceUuidsComeFromNodeScopedResourceSlices) {
+  TempToken token;
+  std::vector<std::string> requestedUrls;
+  json gpuAttributes;
+  gpuAttributes["type"]["string"] = "gpu";
+  gpuAttributes["uuid"]["string"] = "GPU-a";
+  json migAttributes;
+  migAttributes["type"]["string"] = "mig";
+  migAttributes["uuid"]["string"] = "MIG-a";
+  const json slices = makeResourceSliceList(
+      json::array(
+          {makeGpuDevice("gpu-0", gpuAttributes),
+           makeGpuDevice("gpu-0-mig-1", migAttributes)}));
+  K8sPodCache cache(draOptions(
+      token,
+      [&](const std::string& url,
+          const std::string&,
+          bool,
+          const K8sPodCache::ChunkCallback& onChunk,
+          const K8sPodCache::StopCallback&) {
+        requestedUrls.push_back(url);
+        return emit(onChunk, slices.dump());
+      }));
+
+  const auto uuids = cache.lookupDraDeviceUuids("gpu.nvidia.com");
+  cache.lookupDraDeviceUuids("gpu.nvidia.com");
+
+  const std::map<std::pair<std::string, std::string>, std::string> expected{
+      {{"node-a", "gpu-0"}, "GPU-a"}};
+  EXPECT_EQ(expected, uuids);
+  const std::vector<std::string> expectedUrls = {
+      "https://kubernetes.test/apis/resource.k8s.io/v1/resourceslices"
+      "?fieldSelector=spec.nodeName%3Dnode-a%2Cspec.driver%3Dgpu.nvidia.com"};
+  EXPECT_EQ(expectedUrls, requestedUrls);
+}
+
+TEST(K8sPodCacheTest, DraDeviceUuidsFallBackToV1beta1) {
+  TempToken token;
+  json device;
+  device["name"] = "gpu-0";
+  device["basic"]["attributes"]["uuid"]["string"] = "GPU-a";
+  const json slices = makeResourceSliceList(json::array({device}));
+  K8sPodCache cache(draOptions(
+      token,
+      [&](const std::string& url,
+          const std::string&,
+          bool,
+          const K8sPodCache::ChunkCallback& onChunk,
+          const K8sPodCache::StopCallback&) {
+        if (url.find("/v1beta1/") == std::string::npos) {
+          return emit(onChunk, "{}", 404);
+        }
+        return emit(onChunk, slices.dump());
+      }));
+
+  const std::map<std::pair<std::string, std::string>, std::string> expected{
+      {{"node-a", "gpu-0"}, "GPU-a"}};
+  EXPECT_EQ(expected, cache.lookupDraDeviceUuids("gpu.nvidia.com"));
+}
+
+TEST(K8sPodCacheTest, MalformedResourceSliceDoesNotDropOtherSlices) {
+  TempToken token;
+  json gpuAttributes;
+  gpuAttributes["uuid"]["string"] = "GPU-a";
+  json slices = makeResourceSliceList(
+      json::array({makeGpuDevice("gpu-0", gpuAttributes)}));
+  json malformed;
+  malformed["spec"]["devices"] = json::array();
+  slices["items"].insert(slices["items"].begin(), malformed);
+  K8sPodCache cache(draOptions(
+      token,
+      [&](const std::string&,
+          const std::string&,
+          bool,
+          const K8sPodCache::ChunkCallback& onChunk,
+          const K8sPodCache::StopCallback&) {
+        return emit(onChunk, slices.dump());
+      }));
+
+  const std::map<std::pair<std::string, std::string>, std::string> expected{
+      {{"node-a", "gpu-0"}, "GPU-a"}};
+  EXPECT_EQ(expected, cache.lookupDraDeviceUuids("gpu.nvidia.com"));
+}
+
+TEST(K8sPodCacheTest, DraLookupWithoutNodeNameSendsNoRequest) {
+  TempToken token;
+  size_t requests = 0;
+  auto opts = draOptions(
+      token,
+      [&](const std::string&,
+          const std::string&,
+          bool,
+          const K8sPodCache::ChunkCallback& onChunk,
+          const K8sPodCache::StopCallback&) {
+        ++requests;
+        return emit(onChunk, "{}");
+      });
+  opts.nodeName.clear();
+  K8sPodCache cache(std::move(opts));
+
+  EXPECT_TRUE(cache.lookupDraDeviceUuids("gpu.nvidia.com").empty());
+  EXPECT_EQ(0, requests);
 }
 
 } // namespace

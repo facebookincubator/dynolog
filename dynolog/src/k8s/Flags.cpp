@@ -57,6 +57,16 @@ DEFINE_string(
     "DCGM_FI_DEV_UUID values join against the allowed resources' device_ids.");
 
 DEFINE_string(
+    pod_resources_gpu_dra_driver,
+    "gpu.nvidia.com",
+    "DRA driver whose ResourceClaim devices are attributed to GPUs: one "
+    "driver name, not a list, matched verbatim. Each "
+    "claimed (pool, device) is mapped to a GPU UUID through the "
+    "resource.k8s.io ResourceSlices this driver publishes for the local node "
+    "(requires K8S_NODE_NAME and resourceslices list RBAC). Empty disables "
+    "DRA attribution.");
+
+DEFINE_string(
     pod_resources_tpu_resource,
     "google.com/tpu",
     "K8s extended resource name to filter for TPU device assignments. "

@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -856,6 +857,173 @@ struct K8sPodCache::Impl {
     return nodeLabels_;
   }
 
+  using DraDeviceUuids =
+      std::map<std::pair<std::string, std::string>, std::string>;
+
+  // Reads a string attribute, unqualified or qualified with the driver name.
+  static std::string draAttributeString(
+      const json& attributes,
+      const std::string& driverName,
+      const std::string& name) {
+    std::string qualifiedName = driverName;
+    qualifiedName += '/';
+    qualifiedName += name;
+    for (const auto& key : {name, qualifiedName}) {
+      const auto attribute = attributes.find(key);
+      if (attribute == attributes.end() || !attribute->is_object()) {
+        continue;
+      }
+      const auto value = attribute->find("string");
+      if (value != attribute->end() && value->is_string()) {
+        return value->get<std::string>();
+      }
+    }
+    return {};
+  }
+
+  // v1 carries attributes on the device; v1beta1 nests them under "basic".
+  // Returns an empty object when the device has neither.
+  static const json& deviceAttributes(const json& device) {
+    static const json kNoAttributes = json::object();
+    if (const auto attributes = device.find("attributes");
+        attributes != device.end() && attributes->is_object()) {
+      return *attributes;
+    }
+    const auto basic = device.find("basic");
+    if (basic == device.end() || !basic->is_object()) {
+      return kNoAttributes;
+    }
+    const auto attributes = basic->find("attributes");
+    return attributes != basic->end() && attributes->is_object()
+        ? *attributes
+        : kNoAttributes;
+  }
+
+  static void parseResourceSlice(
+      const json& slice,
+      const std::string& driverName,
+      DraDeviceUuids& out) {
+    const auto& spec = slice.at("spec");
+    const std::string pool = spec.at("pool").value("name", "");
+    const auto devices = spec.find("devices");
+    if (pool.empty() || devices == spec.end() || !devices->is_array()) {
+      return;
+    }
+    for (const auto& device : *devices) {
+      const std::string name = device.value("name", "");
+      const json& attributes = deviceAttributes(device);
+      if (name.empty() || attributes.empty()) {
+        continue;
+      }
+      // MIG partitions carry their own UUIDs, which DCGM GPU records do not.
+      const std::string type =
+          draAttributeString(attributes, driverName, "type");
+      if (!type.empty() && type != "gpu") {
+        continue;
+      }
+      std::string uuid = draAttributeString(attributes, driverName, "uuid");
+      if (!uuid.empty()) {
+        out[{pool, name}] = std::move(uuid);
+      }
+    }
+  }
+
+  std::string resourceSlicesUrl(
+      const std::string& apiVersion,
+      const std::string& driverName) const {
+    return opts_.apiBase + "/apis/resource.k8s.io/" + apiVersion +
+        "/resourceslices?fieldSelector=" +
+        urlEncode(
+               "spec.nodeName=" + opts_.nodeName +
+               ",spec.driver=" + driverName);
+  }
+
+  bool fetchDraDeviceUuids(const std::string& driverName, DraDeviceUuids& out) {
+    for (const std::string apiVersion : {"v1", "v1beta1"}) {
+      const std::string url = resourceSlicesUrl(apiVersion, driverName);
+      std::string body;
+      const HttpResult response =
+          request(url, false, [&body](std::string_view chunk) {
+            body.append(chunk.data(), chunk.size());
+            return true;
+          });
+      if (response.transportOk && response.statusCode == 404) {
+        continue;
+      }
+      if (!response.transportOk || response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        LOG(WARNING) << "K8sPodCache: GET " << url
+                     << " returned http=" << response.statusCode;
+        return false;
+      }
+      json list;
+      try {
+        list = json::parse(body);
+      } catch (const std::exception& e) {
+        LOG(WARNING) << "K8sPodCache: failed to parse ResourceSlice list from "
+                     << url << ": " << e.what();
+        return false;
+      }
+      const auto items = list.find("items");
+      if (items == list.end() || !items->is_array()) {
+        LOG(WARNING) << "K8sPodCache: ResourceSlice list from " << url
+                     << " has no items array";
+        return false;
+      }
+      for (const auto& slice : *items) {
+        try {
+          parseResourceSlice(slice, driverName, out);
+        } catch (const std::exception& e) {
+          LOG_EVERY_N(WARNING, 100)
+              << "K8sPodCache: skipping malformed ResourceSlice: " << e.what();
+        }
+      }
+      return true;
+    }
+    LOG(WARNING) << "K8sPodCache: resource.k8s.io v1 and v1beta1 "
+                    "ResourceSlices are not served";
+    return false;
+  }
+
+  DraDeviceUuids lookupDraDeviceUuids(const std::string& driverName) {
+    if (opts_.nodeName.empty()) {
+      LOG_FIRST_N(WARNING, 1) << "K8sPodCache: K8S_NODE_NAME is unset; DRA "
+                                 "GPU attribution is disabled";
+      return {};
+    }
+    if (driverName.empty()) {
+      return {};
+    }
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      const auto ttl =
+          draUuidsOk_ ? opts_.resourceSlicesTtl : opts_.negativeTtl;
+      if (draUuidsFetched_ && draUuidsDriver_ == driverName &&
+          Entry::Clock::now() - draUuidsFetchedAt_ < ttl) {
+        return draDeviceUuids_;
+      }
+    }
+    DraDeviceUuids uuids;
+    const bool ok = fetchDraDeviceUuids(driverName, uuids);
+    if (ok && uuids.empty()) {
+      LOG_EVERY_N(WARNING, 10) << "K8sPodCache: no " << driverName
+                               << " ResourceSlice device on node "
+                               << opts_.nodeName << " has a GPU uuid attribute";
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    if (draUuidsDriver_ != driverName) {
+      draDeviceUuids_.clear();
+      draUuidsDriver_ = driverName;
+    }
+    draUuidsFetched_ = true;
+    draUuidsFetchedAt_ = Entry::Clock::now();
+    draUuidsOk_ = ok;
+    if (ok) {
+      draDeviceUuids_ = std::move(uuids);
+    }
+    return draDeviceUuids_;
+  }
+
   Options opts_;
   std::atomic<bool> stopping_{false};
   bool watchEnabled_ = false;
@@ -870,6 +1038,11 @@ struct K8sPodCache::Impl {
   bool nodeLabelsFetched_ = false;
   bool nodeLabelsOk_ = false;
   Entry::Clock::time_point nodeLabelsFetchedAt_{};
+  DraDeviceUuids draDeviceUuids_;
+  std::string draUuidsDriver_;
+  bool draUuidsFetched_ = false;
+  bool draUuidsOk_ = false;
+  Entry::Clock::time_point draUuidsFetchedAt_{};
 };
 
 K8sPodCache::K8sPodCache() : K8sPodCache(defaultOptions()) {}
@@ -893,6 +1066,11 @@ std::unordered_map<std::string, std::string> K8sPodCache::lookupAttribution(
 
 std::unordered_map<std::string, std::string> K8sPodCache::lookupNodeLabels() {
   return impl_->lookupNodeLabels();
+}
+
+std::map<std::pair<std::string, std::string>, std::string>
+K8sPodCache::lookupDraDeviceUuids(const std::string& driverName) {
+  return impl_->lookupDraDeviceUuids(driverName);
 }
 
 } // namespace dynolog::k8s

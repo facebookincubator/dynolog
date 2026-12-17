@@ -84,13 +84,46 @@ DEFINE_bool(
 namespace {
 ::dynolog::k8s::PodResourcesClient* getPodResourcesClient() {
   static auto client = std::make_unique<::dynolog::k8s::PodResourcesClient>(
-      FLAGS_pod_resources_socket, FLAGS_pod_resources_gpu_resource);
+      FLAGS_pod_resources_socket,
+      FLAGS_pod_resources_gpu_resource,
+      FLAGS_pod_resources_gpu_dra_driver);
   return client.get();
 }
 
 ::dynolog::k8s::K8sPodCache* getK8sPodCache() {
   static auto cache = std::make_unique<::dynolog::k8s::K8sPodCache>();
   return cache.get();
+}
+
+// Adds DRA-allocated GPUs to gpuPods, keyed by the GPU UUID that the DRA
+// driver's ResourceSlice publishes for each claimed (pool, device).
+size_t addDraGpuPods(
+    const std::map<
+        std::pair<std::string, std::string>,
+        ::dynolog::k8s::PodInfo>& draPods,
+    std::unordered_map<std::string, ::dynolog::k8s::PodInfo>& gpuPods) {
+  if (draPods.empty()) {
+    return 0;
+  }
+  const auto uuids = getK8sPodCache()->lookupDraDeviceUuids(
+      FLAGS_pod_resources_gpu_dra_driver);
+  if (uuids.empty()) {
+    // lookupDraDeviceUuids() logs the cause: no node name, a failed request,
+    // or slices without GPU UUIDs.
+    return 0;
+  }
+  size_t added = 0;
+  for (const auto& [device, pod] : draPods) {
+    const auto uuid = uuids.find(device);
+    if (uuid == uuids.end()) {
+      LOG_EVERY_N(WARNING, 60)
+          << "Pod attribution: no ResourceSlice UUID for DRA device "
+          << device.first << "/" << device.second;
+      continue;
+    }
+    added += gpuPods.emplace(uuid->second, pod).second ? 1 : 0;
+  }
+  return added;
 }
 } // namespace
 #endif // USE_K8S_PODRESOURCES
@@ -454,7 +487,9 @@ std::optional<int64_t> DcgmGroupInfo::gpuMinorNumber(int deviceId) const {
 }
 
 void DcgmGroupInfo::addPodAttribution() {
-  const auto gpuPods = getPodResourcesClient()->listGpuPods();
+  auto assignments = getPodResourcesClient()->listGpuAssignments();
+  auto gpuPods = std::move(assignments.byDeviceId);
+  const size_t draGpus = addDraGpuPods(assignments.byDraDevice, gpuPods);
   const auto& env_mappings = getEnvAttributionMappings();
   const auto& label_mappings = ::dynolog::k8s::getDefaultLabelAttributionMap();
   size_t matched = 0;
@@ -486,11 +521,13 @@ void DcgmGroupInfo::addPodAttribution() {
 
   LOG(INFO) << "Pod attribution: matched " << matched << " of "
             << metricsMapInt_.size() << " GPUs to " << gpuPods.size()
-            << " pod-resources device assignments";
+            << " pod-resources device assignments (" << draGpus
+            << " from DRA claims)";
   if (matched == 0 && !gpuPods.empty()) {
     LOG_EVERY_N(WARNING, 60)
         << "Pod attribution: no pod-resources device ID matches a GPU UUID "
-        << "or nvidia<minor> device name (DCGM fields 54 and 55); "
+        << "or nvidia<minor> device name (DCGM fields 54 and 55), and no DRA "
+        << "device resolved to one; "
         << "example device ID: " << gpuPods.begin()->first;
   }
 }
