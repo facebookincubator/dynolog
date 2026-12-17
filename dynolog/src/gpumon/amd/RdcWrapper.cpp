@@ -26,6 +26,7 @@ const char* kFieldGroupName = "RdcFieldGroup";
 const char* kPartitionFieldGroupName = "RdcPartitionFieldGroup";
 
 const std::set<rdc_field_t> kPartitionSupportedMetrics = {
+    RDC_FI_OAM_ID,
     RDC_FI_PROF_OCCUPANCY_PERCENT,
     RDC_FI_PROF_ACTIVE_CYCLES,
     RDC_FI_PROF_ELAPSED_CYCLES,
