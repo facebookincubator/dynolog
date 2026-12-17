@@ -798,7 +798,9 @@ struct K8sPodCache::Impl {
     return result;
   }
 
-  bool fetchNodeLabels(std::unordered_map<std::string, std::string>& out) {
+  bool fetchNodeState(
+      std::unordered_map<std::string, std::string>& labelsOut,
+      std::vector<NodeTaint>& taintsOut) {
     const std::string url =
         opts_.apiBase + "/api/v1/nodes/" + urlEncode(opts_.nodeName);
     std::string body;
@@ -820,7 +822,34 @@ struct K8sPodCache::Impl {
           labels != metadata.end() && labels->is_object()) {
         for (auto label = labels->begin(); label != labels->end(); ++label) {
           if (label->is_string()) {
-            out[label.key()] = label->get<std::string>();
+            labelsOut[label.key()] = label->get<std::string>();
+          }
+        }
+      }
+      if (const auto spec = node.find("spec");
+          spec != node.end() && spec->is_object()) {
+        if (const auto taints = spec->find("taints");
+            taints != spec->end() && taints->is_array()) {
+          for (const auto& taint : *taints) {
+            if (!taint.is_object()) {
+              continue;
+            }
+            const auto keyIt = taint.find("key");
+            const auto effectIt = taint.find("effect");
+            if (keyIt == taint.end() || effectIt == taint.end() ||
+                !keyIt->is_string() || !effectIt->is_string()) {
+              continue;
+            }
+            NodeTaint parsed;
+            parsed.key = keyIt->get<std::string>();
+            parsed.effect = effectIt->get<std::string>();
+            if (const auto valIt = taint.find("value");
+                valIt != taint.end() && valIt->is_string()) {
+              parsed.value = valIt->get<std::string>();
+            }
+            if (!parsed.key.empty() && !parsed.effect.empty()) {
+              taintsOut.push_back(std::move(parsed));
+            }
           }
         }
       }
@@ -832,28 +861,48 @@ struct K8sPodCache::Impl {
     }
   }
 
+  void refreshNodeStateIfNeeded() {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      const auto ttl = nodeStateOk_ ? opts_.nodeLabelsTtl : opts_.negativeTtl;
+      if (nodeStateFetched_ &&
+          Entry::Clock::now() - nodeStateFetchedAt_ < ttl) {
+        return;
+      }
+    }
+    std::unordered_map<std::string, std::string> labels;
+    std::vector<NodeTaint> taints;
+    const bool ok = fetchNodeState(labels, taints);
+    std::lock_guard<std::mutex> lock(mu_);
+    nodeStateFetched_ = true;
+    nodeStateFetchedAt_ = Entry::Clock::now();
+    nodeStateOk_ = ok;
+    if (ok) {
+      nodeStateHasValue_ = true;
+      nodeLabels_ = std::move(labels);
+      nodeTaints_ = std::move(taints);
+    }
+  }
+
   std::unordered_map<std::string, std::string> lookupNodeLabels() {
     if (opts_.nodeName.empty()) {
       return {};
     }
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      const auto ttl = nodeLabelsOk_ ? opts_.nodeLabelsTtl : opts_.negativeTtl;
-      if (nodeLabelsFetched_ &&
-          Entry::Clock::now() - nodeLabelsFetchedAt_ < ttl) {
-        return nodeLabels_;
-      }
-    }
-    std::unordered_map<std::string, std::string> labels;
-    const bool ok = fetchNodeLabels(labels);
+    refreshNodeStateIfNeeded();
     std::lock_guard<std::mutex> lock(mu_);
-    nodeLabelsFetched_ = true;
-    nodeLabelsFetchedAt_ = Entry::Clock::now();
-    nodeLabelsOk_ = ok;
-    if (ok) {
-      nodeLabels_ = std::move(labels);
-    }
     return nodeLabels_;
+  }
+
+  std::optional<std::vector<NodeTaint>> lookupNodeTaints() {
+    if (opts_.nodeName.empty()) {
+      return std::nullopt;
+    }
+    refreshNodeStateIfNeeded();
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!nodeStateHasValue_) {
+      return std::nullopt;
+    }
+    return nodeTaints_;
   }
 
   Options opts_;
@@ -867,9 +916,11 @@ struct K8sPodCache::Impl {
   std::unordered_set<std::string> fetchesInFlight_;
   Entry::Clock::time_point lastWatchSyncAt_{};
   std::unordered_map<std::string, std::string> nodeLabels_;
-  bool nodeLabelsFetched_ = false;
-  bool nodeLabelsOk_ = false;
-  Entry::Clock::time_point nodeLabelsFetchedAt_{};
+  std::vector<NodeTaint> nodeTaints_;
+  bool nodeStateFetched_ = false;
+  bool nodeStateOk_ = false;
+  bool nodeStateHasValue_ = false;
+  Entry::Clock::time_point nodeStateFetchedAt_{};
 };
 
 K8sPodCache::K8sPodCache() : K8sPodCache(defaultOptions()) {}
@@ -893,6 +944,10 @@ std::unordered_map<std::string, std::string> K8sPodCache::lookupAttribution(
 
 std::unordered_map<std::string, std::string> K8sPodCache::lookupNodeLabels() {
   return impl_->lookupNodeLabels();
+}
+
+std::optional<std::vector<NodeTaint>> K8sPodCache::lookupNodeTaints() {
+  return impl_->lookupNodeTaints();
 }
 
 } // namespace dynolog::k8s

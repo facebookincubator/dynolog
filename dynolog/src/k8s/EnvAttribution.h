@@ -9,6 +9,7 @@
 
 #include <gflags/gflags.h>
 
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -24,8 +25,37 @@
 
 DECLARE_string(env_attribution_mappings_file);
 DECLARE_string(node_label_attribution_mappings_file);
+DECLARE_string(node_taint_attribution_mappings_file);
 
 namespace dynolog {
+
+// A single entry from a Kubernetes Node's spec.taints list.
+struct NodeTaint {
+  std::string key;
+  std::string value;
+  std::string effect;
+
+  bool operator==(const NodeTaint& other) const = default;
+};
+
+// Parsed form of a Kubernetes taint selector: <key>[=<value>][:<effect>].
+// Empty key indicates an invalid selector.
+struct NodeTaintSelector {
+  std::string key;
+  std::optional<std::string> value;
+  std::optional<std::string> effect;
+
+  bool operator==(const NodeTaintSelector& other) const = default;
+};
+
+// Parses a taint selector of the form <key>[=<value>][:<effect>].
+// Returns a selector with an empty key if malformed.
+NodeTaintSelector parseNodeTaintSelector(const std::string& selector);
+
+// Returns true when `taint` satisfies every specified field of `selector`.
+bool nodeTaintMatches(
+    const NodeTaint& taint,
+    const NodeTaintSelector& selector);
 
 // Built-in default env-attribution map, used on bare-metal Slurm when
 // no --env_attribution_mappings_file is supplied.
@@ -57,5 +87,17 @@ std::unordered_map<std::string, std::string> loadNodeLabelAttributionMap(
 // flag is empty.
 const std::unordered_map<std::string, std::string>&
 getNodeLabelAttributionMappings();
+
+// Loads a 2-column CSV of <taint_selector>,<output_column_name> rows, where
+// <taint_selector> follows <key>[=<value>][:<effect>]. Returns an empty map
+// (and logs a warning) if the file can't be opened.
+std::unordered_map<std::string, std::string> loadNodeTaintAttributionMap(
+    const std::string& path);
+
+// Returns the process-wide node-taint attribution map, read from
+// FLAGS_node_taint_attribution_mappings_file on first call. Empty when the
+// flag is empty.
+const std::unordered_map<std::string, std::string>&
+getNodeTaintAttributionMappings();
 
 } // namespace dynolog

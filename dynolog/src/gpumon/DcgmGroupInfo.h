@@ -17,6 +17,10 @@
 #include "dynolog/src/Logger.h"
 #include "dynolog/src/gpumon/dcgm_structs.h"
 
+namespace dynolog {
+struct NodeTaint;
+} // namespace dynolog
+
 namespace dynolog::gpumon {
 
 class DcgmGroupInfoTestPeer;
@@ -63,6 +67,11 @@ class DcgmGroupInfo {
   void watchFields();
   void watchProfFields(const std::vector<unsigned short>& prof_fields);
   void clearMetricCachesForSuccessfulRefresh();
+  static void addNodeTaintAttributes(
+      const std::vector<NodeTaint>& nodeTaints,
+      const std::unordered_map<std::string, std::string>& taintMappings,
+      std::unordered_map<std::string, std::string>& env);
+  void addNodeTaintAttribution();
   // Joins kubelet pod-resources device assignments onto GPU records.
   void addPodAttribution();
   std::string gpuUuid(int deviceId) const;

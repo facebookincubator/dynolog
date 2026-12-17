@@ -6,10 +6,14 @@
  */
 
 #include "dynolog/src/gpumon/DcgmGroupInfo.h"
+#include "dynolog/src/k8s/EnvAttribution.h"
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -49,6 +53,13 @@ class DcgmGroupInfoTestPeer {
       const DcgmGroupInfo& groupInfo,
       const std::vector<dcgmFieldValue_v1>& values) {
     return groupInfo.collectEntityMetrics(values);
+  }
+
+  static void addNodeTaintAttributes(
+      const std::vector<NodeTaint>& nodeTaints,
+      const std::unordered_map<std::string, std::string>& taintMappings,
+      std::unordered_map<std::string, std::string>& env) {
+    DcgmGroupInfo::addNodeTaintAttributes(nodeTaints, taintMappings, env);
   }
 };
 
@@ -129,6 +140,60 @@ TEST(DcgmGroupInfoTest, SuccessfulRefreshClearsEnvironmentMetadata) {
 
   EXPECT_FALSE(
       DcgmGroupInfoTestPeer::hasEnvironmentMetadata(*groupInfo, 0, "pod_name"));
+}
+
+TEST(DcgmGroupInfoTest, NodeTaintAttributesMatchKeyValueAndEffect) {
+  const std::vector<NodeTaint> nodeTaints = {
+      {"scheduler.example.com/lock", "true", "NoExecute"},
+      {"scheduler.example.com/lock", "present", "NoSchedule"},
+      {"node.kubernetes.io/unschedulable", "", "NoSchedule"},
+  };
+  const std::unordered_map<std::string, std::string> taintMappings = {
+      {"scheduler.example.com/lock=true:NoExecute", "exact_match"},
+      {"scheduler.example.com/lock=false:NoExecute", "wrong_value"},
+      {"scheduler.example.com/lock=true:NoSchedule", "wrong_effect"},
+      {"node.kubernetes.io/unschedulable:NoSchedule", "effect_only"},
+      {"scheduler.example.com/lock", "key_only"},
+      {"absent.example.com/flag=true:NoExecute", "absent_key"},
+      {":NoExecute", "invalid_selector"},
+  };
+  std::unordered_map<std::string, std::string> env = {
+      {"pod_name", "worker-0"},
+  };
+
+  DcgmGroupInfoTestPeer::addNodeTaintAttributes(nodeTaints, taintMappings, env);
+
+  const std::unordered_map<std::string, std::string> expected = {
+      {"pod_name", "worker-0"},
+      {"exact_match", "true"},
+      {"wrong_value", "false"},
+      {"wrong_effect", "false"},
+      {"effect_only", "true"},
+      {"key_only", "true"},
+      {"absent_key", "false"},
+  };
+  EXPECT_EQ(env, expected);
+}
+
+TEST(DcgmGroupInfoTest, NodeTaintAttributionMapLoadsCsv) {
+  char path[] = "/tmp/node-taint-map-XXXXXX";
+  const int fd = mkstemp(path);
+  ASSERT_NE(fd, -1);
+  close(fd);
+  {
+    std::ofstream out(path, std::ios::trunc);
+    out << "# comment\n\nscheduler.example.com/lock=true:NoExecute, node_lock\nmalformed\n";
+  }
+
+  const auto loaded = ::dynolog::loadNodeTaintAttributionMap(path);
+  std::remove(path);
+
+  const std::unordered_map<std::string, std::string> expected = {
+      {"scheduler.example.com/lock=true:NoExecute", "node_lock"},
+  };
+  EXPECT_EQ(loaded, expected);
+  EXPECT_TRUE(
+      ::dynolog::loadNodeTaintAttributionMap("/nonexistent/path.csv").empty());
 }
 
 } // namespace

@@ -11,9 +11,13 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
+
+#include "dynolog/src/k8s/EnvAttribution.h"
 
 namespace dynolog::k8s {
 
@@ -107,6 +111,12 @@ class K8sPodCache {
   // are returned and the GET is retried after negativeTtl. Empty when the
   // node name is unknown or no GET has succeeded yet.
   std::unordered_map<std::string, std::string> lookupNodeLabels();
+
+  // Returns spec.taints of the local node, sharing the cached node GET with
+  // lookupNodeLabels(). Returns std::nullopt when the node name is unknown or
+  // no GET has succeeded yet; once a GET has succeeded, retains the last known
+  // taints across transient fetch failures.
+  std::optional<std::vector<NodeTaint>> lookupNodeTaints();
 
  private:
   struct Entry; // PIMPL-style; defined in .cpp

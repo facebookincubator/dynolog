@@ -36,6 +36,14 @@ DEFINE_bool(
     "records: labels listed in --node_label_attribution_mappings_file, plus "
     "TPU partition id/state for the slice shape on TPU nodes.");
 
+DEFINE_bool(
+    enable_node_taint_attribution,
+    false,
+    "Read the local node's spec.taints from the Kubernetes API (requires "
+    "K8S_NODE_NAME and nodes get RBAC) and attach boolean match results for "
+    "taints listed in --node_taint_attribution_mappings_file to accelerator "
+    "records.");
+
 namespace dynolog::k8s {
 
 bool isK8sPodWatchEnabled() {
