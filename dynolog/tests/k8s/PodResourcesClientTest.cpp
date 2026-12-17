@@ -64,6 +64,23 @@ void addAssignment(
   }
 }
 
+void addDraClaim(
+    v1::ListPodResourcesResponse& response,
+    const std::string& driver,
+    const std::string& pool,
+    const std::string& device,
+    const std::string& podName = "pod-a") {
+  auto* pod = response.add_pod_resources();
+  pod->set_name(podName);
+  pod->set_namespace_("test-ns");
+  auto* container = pod->add_containers();
+  container->set_name("worker");
+  auto* claim = container->add_dynamic_resources()->add_claim_resources();
+  claim->set_driver_name(driver);
+  claim->set_pool_name(pool);
+  claim->set_device_name(device);
+}
+
 class PodResourcesService : public v1::PodResourcesLister::Service {
  public:
   void setResponse(v1::ListPodResourcesResponse response) {
@@ -368,6 +385,57 @@ TEST_F(PodResourcesClientTest, DeviceNameAssignmentsJoinByMinorNumber) {
 
   ASSERT_NE(pod, nullptr);
   EXPECT_EQ("pod-a", pod->pod_name);
+}
+
+TEST_F(PodResourcesClientTest, CollectsDraClaimsFromConfiguredDriver) {
+  v1::ListPodResourcesResponse response;
+  addDraClaim(response, "gpu.nvidia.com", "node-a", "gpu-0", "pod-a");
+  addDraClaim(response, "example.com/nic", "node-a", "nic-0", "pod-b");
+  addAssignment(response, "nvidia.com/gpu", {"GPU-b"}, "pod-c");
+  service_.setResponse(std::move(response));
+  PodResourcesClient client(socketPath_, "nvidia.com/gpu", "gpu.nvidia.com");
+
+  const auto assignments = client.listGpuAssignments();
+
+  ASSERT_EQ(1, assignments.byDraDevice.size());
+  EXPECT_EQ("pod-a", assignments.byDraDevice.at({"node-a", "gpu-0"}).pod_name);
+  const Owners expectedDevicePlugin{{"GPU-b", {"test-ns", "pod-c", "worker"}}};
+  EXPECT_EQ(expectedDevicePlugin, owners(client));
+}
+
+TEST_F(PodResourcesClientTest, DraClaimSharedByContainersOfOnePodIsAttributed) {
+  v1::ListPodResourcesResponse response;
+  auto* pod = response.add_pod_resources();
+  pod->set_name("pod-a");
+  pod->set_namespace_("test-ns");
+  for (const auto* name : {"server", "sidecar"}) {
+    auto* container = pod->add_containers();
+    container->set_name(name);
+    auto* claim = container->add_dynamic_resources()->add_claim_resources();
+    claim->set_driver_name("gpu.nvidia.com");
+    claim->set_pool_name("node-a");
+    claim->set_device_name("gpu-0");
+  }
+  addDraClaim(response, "gpu.nvidia.com", "node-a", "gpu-1", "pod-b");
+  addDraClaim(response, "gpu.nvidia.com", "node-a", "gpu-1", "pod-c");
+  service_.setResponse(std::move(response));
+  PodResourcesClient client(socketPath_, "nvidia.com/gpu", "gpu.nvidia.com");
+
+  const auto assignments = client.listGpuAssignments();
+
+  ASSERT_EQ(1, assignments.byDraDevice.size());
+  const auto& owner = assignments.byDraDevice.at({"node-a", "gpu-0"});
+  EXPECT_EQ("pod-a", owner.pod_name);
+  EXPECT_EQ("server", owner.container_name);
+}
+
+TEST_F(PodResourcesClientTest, DraClaimsIgnoredWithoutConfiguredDriver) {
+  v1::ListPodResourcesResponse response;
+  addDraClaim(response, "gpu.nvidia.com", "node-a", "gpu-0");
+  service_.setResponse(std::move(response));
+  PodResourcesClient client(socketPath_);
+
+  EXPECT_TRUE(client.listGpuAssignments().byDraDevice.empty());
 }
 
 } // namespace

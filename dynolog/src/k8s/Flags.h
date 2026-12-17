@@ -25,6 +25,7 @@ DECLARE_bool(enable_k8s_pod_watch);
 DECLARE_bool(enable_node_label_attribution);
 DECLARE_string(pod_resources_socket);
 DECLARE_string(pod_resources_gpu_resource);
+DECLARE_string(pod_resources_gpu_dra_driver);
 DECLARE_string(pod_resources_tpu_resource);
 
 #endif // USE_K8S_PODRESOURCES

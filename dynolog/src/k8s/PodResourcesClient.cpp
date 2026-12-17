@@ -38,27 +38,50 @@ std::set<std::string> parseResourceNames(const std::string& resourceNames) {
   return result;
 }
 
+std::string describeDevice(const std::string& deviceId) {
+  return deviceId;
+}
+
+std::string describeDevice(const std::pair<std::string, std::string>& device) {
+  std::string description = device.first;
+  description += '/';
+  description += device.second;
+  return description;
+}
+
+// Device-plugin devices belong to one container. A DRA claim belongs to the
+// pod, and the kubelet reports it under every container that references it.
+enum class OwnerScope { kContainer, kPod };
+
+// Records owner for a device. A device claimed by two different owners is
+// ambiguous and dropped for the rest of this List() reply. With
+// OwnerScope::kPod, containers of the same pod are one owner, and the first
+// reported container is kept.
+template <typename Key, typename Map>
 void addAssignment(
-    const std::string& deviceId,
+    const Key& deviceId,
     const PodInfo& owner,
-    std::unordered_map<std::string, PodInfo>& result,
-    std::set<std::string>& ambiguousIds) {
-  if (deviceId.empty() || owner.pod_namespace.empty() ||
-      owner.pod_name.empty() || owner.container_name.empty() ||
-      ambiguousIds.count(deviceId) != 0) {
+    Map& result,
+    std::set<Key>& ambiguousIds,
+    OwnerScope scope = OwnerScope::kContainer) {
+  if (owner.pod_namespace.empty() || owner.pod_name.empty() ||
+      owner.container_name.empty() || ambiguousIds.count(deviceId) != 0) {
     return;
   }
   const auto [it, inserted] = result.emplace(deviceId, owner);
+  const bool samePod = it->second.pod_namespace == owner.pod_namespace &&
+      it->second.pod_name == owner.pod_name;
   if (inserted ||
-      (it->second.pod_namespace == owner.pod_namespace &&
-       it->second.pod_name == owner.pod_name &&
-       it->second.container_name == owner.container_name)) {
+      (samePod &&
+       (scope == OwnerScope::kPod ||
+        it->second.container_name == owner.container_name))) {
     return;
   }
   result.erase(it);
   ambiguousIds.insert(deviceId);
-  LOG_EVERY_N(WARNING, 100) << "PodResourcesClient: ambiguous owner for device "
-                            << deviceId << "; skipping attribution";
+  LOG_EVERY_N(WARNING, 100)
+      << "PodResourcesClient: ambiguous owner for device "
+      << describeDevice(deviceId) << "; skipping attribution";
 }
 
 } // namespace
@@ -113,13 +136,15 @@ struct PodResourcesClient::Impl {
   Impl(
       std::string socketPath,
       const std::string& resourceNames,
+      const std::string& draDriverName,
       std::chrono::milliseconds rpcTimeout)
       : socketPath_(std::move(socketPath)),
         resourceNames_(parseResourceNames(resourceNames)),
+        draDriverName_(draDriverName),
         rpcTimeout_(rpcTimeout) {
-    if (resourceNames_.empty()) {
-      LOG(WARNING) << "PodResourcesClient: empty device resource allowlist; "
-                      "pod attribution is disabled";
+    if (resourceNames_.empty() && draDriverName_.empty()) {
+      LOG(WARNING) << "PodResourcesClient: empty device resource allowlist "
+                      "and DRA driver; pod attribution is disabled";
     }
     auto [ch, st] = buildChannelAndStub(socketPath_);
     channel_ = std::move(ch);
@@ -127,8 +152,8 @@ struct PodResourcesClient::Impl {
     LOG(INFO) << "PodResourcesClient: connected to unix://" << socketPath_;
   }
 
-  std::unordered_map<std::string, PodInfo> listGpuPods() {
-    std::unordered_map<std::string, PodInfo> result;
+  GpuPodAssignments listGpuAssignments() {
+    GpuPodAssignments result;
 
     // Snapshot the stub under the lock; do the RPC unlocked. Avoids
     // serializing concurrent callers behind one in-flight List(). Using
@@ -171,6 +196,7 @@ struct PodResourcesClient::Impl {
     consecutive_failures_ = 0;
 
     std::set<std::string> ambiguousIds;
+    std::set<std::pair<std::string, std::string>> ambiguousDraDevices;
     for (const auto& pod : resp.pod_resources()) {
       for (const auto& container : pod.containers()) {
         const PodInfo owner{
@@ -178,24 +204,59 @@ struct PodResourcesClient::Impl {
             .pod_name = pod.name(),
             .container_name = container.name(),
         };
-        for (const auto& dev : container.devices()) {
-          if (resourceNames_.count(dev.resource_name()) == 0) {
-            continue;
-          }
-          for (const auto& deviceId : dev.device_ids()) {
-            addAssignment(deviceId, owner, result, ambiguousIds);
-          }
-        }
+        addDeviceAssignments(container, owner, result, ambiguousIds);
+        addDraAssignments(container, owner, result, ambiguousDraDevices);
       }
     }
     VLOG(1) << "PodResourcesClient: List() returned "
-            << resp.pod_resources_size() << " pods, " << result.size()
-            << " unambiguous device assignments";
+            << resp.pod_resources_size() << " pods, "
+            << result.byDeviceId.size() << " device and "
+            << result.byDraDevice.size()
+            << " DRA unambiguous device assignments";
     return result;
+  }
+
+  void addDeviceAssignments(
+      const v1::ContainerResources& container,
+      const PodInfo& owner,
+      GpuPodAssignments& result,
+      std::set<std::string>& ambiguousIds) const {
+    for (const auto& dev : container.devices()) {
+      if (resourceNames_.count(dev.resource_name()) == 0) {
+        continue;
+      }
+      for (const auto& deviceId : dev.device_ids()) {
+        if (!deviceId.empty()) {
+          addAssignment(deviceId, owner, result.byDeviceId, ambiguousIds);
+        }
+      }
+    }
+  }
+
+  void addDraAssignments(
+      const v1::ContainerResources& container,
+      const PodInfo& owner,
+      GpuPodAssignments& result,
+      std::set<std::pair<std::string, std::string>>& ambiguousDevices) const {
+    for (const auto& dynamic : container.dynamic_resources()) {
+      for (const auto& claim : dynamic.claim_resources()) {
+        if (draDriverName_.empty() || claim.driver_name() != draDriverName_ ||
+            claim.pool_name().empty() || claim.device_name().empty()) {
+          continue;
+        }
+        addAssignment(
+            std::make_pair(claim.pool_name(), claim.device_name()),
+            owner,
+            result.byDraDevice,
+            ambiguousDevices,
+            OwnerScope::kPod);
+      }
+    }
   }
 
   const std::string socketPath_;
   const std::set<std::string> resourceNames_;
+  const std::string draDriverName_;
   const std::chrono::milliseconds rpcTimeout_;
   std::mutex mu_;
   // Reconnect bookkeeping — atomic so it's safe to read/increment outside
@@ -208,17 +269,23 @@ struct PodResourcesClient::Impl {
 PodResourcesClient::PodResourcesClient(
     std::string socketPath,
     const std::string& resourceNames,
+    const std::string& draDriverName,
     std::chrono::milliseconds rpcTimeout)
     : impl_(
           std::make_unique<Impl>(
               std::move(socketPath),
               resourceNames,
+              draDriverName,
               rpcTimeout)) {}
 
 PodResourcesClient::~PodResourcesClient() = default;
 
+GpuPodAssignments PodResourcesClient::listGpuAssignments() {
+  return impl_->listGpuAssignments();
+}
+
 std::unordered_map<std::string, PodInfo> PodResourcesClient::listGpuPods() {
-  return impl_->listGpuPods();
+  return impl_->listGpuAssignments().byDeviceId;
 }
 
 } // namespace dynolog::k8s
