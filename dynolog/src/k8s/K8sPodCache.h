@@ -12,10 +12,14 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <vector>
+
+#include "dynolog/src/k8s/EnvAttribution.h"
 
 namespace dynolog::k8s {
 
@@ -118,6 +122,12 @@ class K8sPodCache {
   // reuse and retry policy as lookupNodeLabels(), with resourceSlicesTtl.
   std::map<std::pair<std::string, std::string>, std::string>
   lookupDraDeviceUuids(const std::string& driverName);
+
+  // Returns spec.taints of the local node, sharing the cached node GET with
+  // lookupNodeLabels(). Returns std::nullopt when the node name is unknown or
+  // no GET has succeeded yet; once a GET has succeeded, retains the last known
+  // taints across transient fetch failures.
+  std::optional<std::vector<NodeTaint>> lookupNodeTaints();
 
  private:
   struct Entry; // PIMPL-style; defined in .cpp

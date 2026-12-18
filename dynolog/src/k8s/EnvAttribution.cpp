@@ -27,6 +27,15 @@ DEFINE_string(
     "<node_label_key>,<output_column_name>. Node labels are only read when "
     "--enable_node_label_attribution is set.");
 
+DEFINE_string(
+    node_taint_attribution_mappings_file,
+    "",
+    "Path to a CSV file defining node-taint -> column-name attribution "
+    "mappings. Each non-empty, non-'#' line is: "
+    "<key>[=<value>][:<effect>],<output_column_name>. Emits 'true' when a "
+    "matching taint is present on the node and 'false' when absent. Node "
+    "taints are only read when --enable_node_taint_attribution is set.");
+
 namespace dynolog {
 
 namespace {
@@ -131,6 +140,72 @@ getNodeLabelAttributionMappings() {
     }
     return loadNodeLabelAttributionMap(
         FLAGS_node_label_attribution_mappings_file);
+  }();
+  return mappings;
+}
+
+NodeTaintSelector parseNodeTaintSelector(const std::string& selector) {
+  NodeTaintSelector parsed;
+  if (selector.empty()) {
+    return parsed;
+  }
+  std::string keyAndValue = selector;
+  if (const auto colon = selector.rfind(':'); colon != std::string::npos) {
+    const std::string effect = selector.substr(colon + 1);
+    if (effect.empty()) {
+      return parsed;
+    }
+    parsed.effect = effect;
+    keyAndValue = selector.substr(0, colon);
+  }
+  if (const auto eq = keyAndValue.find('='); eq != std::string::npos) {
+    parsed.key = keyAndValue.substr(0, eq);
+    parsed.value = keyAndValue.substr(eq + 1);
+  } else {
+    parsed.key = keyAndValue;
+  }
+  if (parsed.key.empty()) {
+    return {};
+  }
+  return parsed;
+}
+
+bool nodeTaintMatches(
+    const NodeTaint& taint,
+    const NodeTaintSelector& selector) {
+  if (selector.key.empty() || taint.key != selector.key) {
+    return false;
+  }
+  if (selector.value.has_value() && taint.value != *selector.value) {
+    return false;
+  }
+  if (selector.effect.has_value() && taint.effect != *selector.effect) {
+    return false;
+  }
+  return true;
+}
+
+std::unordered_map<std::string, std::string> loadNodeTaintAttributionMap(
+    const std::string& path) {
+  std::unordered_map<std::string, std::string> result;
+  if (!parseMappingFile(path, result)) {
+    LOG(WARNING) << "Could not open node_taint_attribution_mappings_file: "
+                 << path << "; no node taints will be mapped";
+    return {};
+  }
+  LOG(INFO) << "Loaded " << result.size()
+            << " node-taint attribution mappings from " << path;
+  return result;
+}
+
+const std::unordered_map<std::string, std::string>&
+getNodeTaintAttributionMappings() {
+  static const auto mappings = [] {
+    if (FLAGS_node_taint_attribution_mappings_file.empty()) {
+      return std::unordered_map<std::string, std::string>{};
+    }
+    return loadNodeTaintAttributionMap(
+        FLAGS_node_taint_attribution_mappings_file);
   }();
   return mappings;
 }

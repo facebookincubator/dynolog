@@ -905,5 +905,99 @@ TEST(K8sPodCacheTest, DraLookupWithoutNodeNameSendsNoRequest) {
   EXPECT_EQ(0, requests);
 }
 
+TEST(K8sPodCacheTest, NodeTaintsShareCachedNodeGetWithNodeLabels) {
+  TempToken token;
+  std::vector<std::string> requestedUrls;
+  json node;
+  node["metadata"]["name"] = "node-a";
+  node["metadata"]["labels"]["topology.example.com/zone"] = "zone-a";
+  node["spec"]["taints"] = json::array({
+      {{"key", "scheduler.example.com/lock"},
+       {"value", "true"},
+       {"effect", "NoExecute"}},
+      {{"key", "node.kubernetes.io/unschedulable"}, {"effect", "NoSchedule"}},
+      {{"key", "missing-effect"}},
+      {{"effect", "NoSchedule"}},
+  });
+
+  K8sPodCache::Options opts;
+  opts.apiBase = "https://kubernetes.test";
+  opts.tokenPath = token.path();
+  opts.caPath.clear();
+  opts.nodeName = "node-a";
+  opts.httpRequest = [&](const std::string& url,
+                         const std::string&,
+                         bool,
+                         const K8sPodCache::ChunkCallback& onChunk,
+                         const K8sPodCache::StopCallback&) {
+    requestedUrls.push_back(url);
+    return emit(onChunk, node.dump());
+  };
+  K8sPodCache cache(std::move(opts));
+
+  const auto taints = cache.lookupNodeTaints();
+  const auto labels = cache.lookupNodeLabels();
+
+  ASSERT_TRUE(taints.has_value());
+  const std::vector<NodeTaint> expectedTaints = {
+      {"scheduler.example.com/lock", "true", "NoExecute"},
+      {"node.kubernetes.io/unschedulable", "", "NoSchedule"},
+  };
+  const std::unordered_map<std::string, std::string> expectedLabels = {
+      {"topology.example.com/zone", "zone-a"},
+  };
+  EXPECT_EQ(*taints, expectedTaints);
+  EXPECT_EQ(labels, expectedLabels);
+  const std::vector<std::string> expectedUrls = {
+      "https://kubernetes.test/api/v1/nodes/node-a"};
+  EXPECT_EQ(requestedUrls, expectedUrls);
+}
+
+TEST(K8sPodCacheTest, NodeTaintsNulloptBeforeSuccessAndRetainLastKnown) {
+  TempToken token;
+  int getCalls = 0;
+  json node;
+  node["metadata"]["name"] = "node-a";
+  node["spec"]["taints"] = json::array({
+      {{"key", "scheduler.example.com/lock"},
+       {"value", "true"},
+       {"effect", "NoExecute"}},
+  });
+
+  K8sPodCache::Options opts;
+  opts.apiBase = "https://kubernetes.test";
+  opts.tokenPath = token.path();
+  opts.caPath.clear();
+  opts.nodeName = "node-a";
+  opts.nodeLabelsTtl = 0s;
+  opts.negativeTtl = 0s;
+  opts.httpRequest = [&](const std::string&,
+                         const std::string&,
+                         bool,
+                         const K8sPodCache::ChunkCallback& onChunk,
+                         const K8sPodCache::StopCallback&) {
+    ++getCalls;
+    if (getCalls == 2) {
+      return emit(onChunk, node.dump());
+    }
+    return K8sPodCache::HttpResult{true, 500};
+  };
+  K8sPodCache cache(std::move(opts));
+
+  EXPECT_FALSE(cache.lookupNodeTaints().has_value());
+
+  const std::vector<NodeTaint> expectedTaints = {
+      {"scheduler.example.com/lock", "true", "NoExecute"},
+  };
+  const auto second = cache.lookupNodeTaints();
+  ASSERT_TRUE(second.has_value());
+  EXPECT_EQ(*second, expectedTaints);
+
+  const auto third = cache.lookupNodeTaints();
+  ASSERT_TRUE(third.has_value());
+  EXPECT_EQ(*third, expectedTaints);
+  EXPECT_EQ(getCalls, 3);
+}
+
 } // namespace
 } // namespace dynolog::k8s

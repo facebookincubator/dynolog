@@ -445,6 +445,9 @@ void DcgmGroupInfo::update() {
       }
 
 #ifdef USE_K8S_PODRESOURCES
+      if (FLAGS_enable_node_taint_attribution) {
+        addNodeTaintAttribution();
+      }
       if (FLAGS_enable_pod_resources_attribution) {
         addPodAttribution();
       }
@@ -464,7 +467,42 @@ void DcgmGroupInfo::update() {
   }
 }
 
+void DcgmGroupInfo::addNodeTaintAttributes(
+    const std::vector<NodeTaint>& nodeTaints,
+    const std::unordered_map<std::string, std::string>& taintMappings,
+    std::unordered_map<std::string, std::string>& env) {
+  for (const auto& [selectorStr, column] : taintMappings) {
+    const auto selector = parseNodeTaintSelector(selectorStr);
+    if (selector.key.empty()) {
+      continue;
+    }
+    bool matched = false;
+    for (const auto& taint : nodeTaints) {
+      if (nodeTaintMatches(taint, selector)) {
+        matched = true;
+        break;
+      }
+    }
+    env[column] = matched ? "true" : "false";
+  }
+}
+
 #ifdef USE_K8S_PODRESOURCES
+void DcgmGroupInfo::addNodeTaintAttribution() {
+  const auto& taintMappings = getNodeTaintAttributionMappings();
+  if (taintMappings.empty()) {
+    return;
+  }
+  const auto nodeTaints = getK8sPodCache()->lookupNodeTaints();
+  if (!nodeTaints.has_value()) {
+    return;
+  }
+  for (const auto& [device_id, _] : metricsMapInt_) {
+    addNodeTaintAttributes(
+        *nodeTaints, taintMappings, envMetadataMapString_[device_id]);
+  }
+}
+
 std::string DcgmGroupInfo::gpuUuid(int deviceId) const {
   const auto metrics = metricsMapString_.find(deviceId);
   if (metrics == metricsMapString_.end()) {
