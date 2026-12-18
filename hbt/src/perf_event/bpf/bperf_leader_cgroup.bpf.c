@@ -111,7 +111,11 @@ static void add_diff_to_task_accumulate(struct bpf_perf_event_value* diff_val, s
   int i;
   data->lock += 1;
   data->runtime_until_offset_update += now - data->offset_update_time;
-  for (i = 0; i < BPERF_MAX_GROUP_SIZE && i < event_cnt; i++) {
+  #pragma clang loop unroll(full)
+  for (i = 0; i < BPERF_MAX_GROUP_SIZE; i++) {
+    if (i >= event_cnt) {
+      break;
+    }
     data->events[i].output_value.counter += diff_val[i].counter;
     data->events[i].output_value.enabled += diff_val[i].enabled;
     data->events[i].output_value.running += diff_val[i].running;
@@ -243,7 +247,7 @@ static __always_inline int bperf_leader_prog(struct task_struct *prev, struct ta
 SEC("tp_btf/sched_switch")
 int BPF_PROG(bperf_on_sched_switch, bool preempt, struct task_struct *prev,
             struct task_struct *next) {
-  /* Same cgroup and neither task is idle: counters stay active and flush on
+                /* Same cgroup and neither task is idle: counters stay active and flush on
    * the next cgroup/idle transition or bperf_read_trigger sync.
    */
   if (!task_counting_enabled &&
