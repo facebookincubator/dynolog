@@ -893,7 +893,7 @@ static void cleanupPinnedLinksWithSuffix(
 }
 
 static bool isVersion(std::string_view version) {
-  return version.size() > 1 && version.starts_with("v") &&
+  return version.size() > 1 && version.starts_with('v') &&
       std::all_of(version.begin() + 1, version.end(), [](unsigned char c) {
            return std::isdigit(c);
          });
