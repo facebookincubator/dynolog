@@ -54,7 +54,7 @@ There are no required dependencies except for DCGM (NVIDIA) or ROCm AMD SMI (AMD
 Obtain the latest dynolog release or pick up one of the releases [here](https://github.com/facebookincubator/dynolog/releases)
 ```bash
 # for CentoOS
-wget https://github.com/facebookincubator/dynolog/releases/downdload/v0.2.1/dynolog-0.2.1-1.el8.x86_64.rpm
+wget https://github.com/facebookincubator/dynolog/releases/download/v0.2.1/dynolog-0.2.1-1.el8.x86_64.rpm
 sudo rpm -i dynolog-0.2.1-1.el8.x86_64.rpm
 
 # for Ubuntu or similar Debian based linux distros
@@ -83,7 +83,7 @@ sudo systemctl start dynolog
 ```
 Note:
 * The dynolog service picks up runtime flags from `/etc/dynolog.gflags` if the file is present.
-* Output logs will be written to `/var/logs/dynolog.log` and logs are automatically rotated.
+* Output logs will be written to `/var/log/dynolog.log` and logs are automatically rotated.
 
 One can check the values of the metrics emitted in the output log file.
 ```bash
